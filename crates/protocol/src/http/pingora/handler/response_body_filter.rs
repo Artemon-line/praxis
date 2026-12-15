@@ -186,10 +186,15 @@ pub(in crate::http) fn run_response_body(
                 status = rejection.status,
                 "response body filter rejected response; aborting connection"
             );
-            Err(format!(
-                "response body filter rejected response with status {}",
-                rejection.status
-            ))
+            // Carry the rejection across the error boundary so it delivers
+            // its own status, headers, and body instead of degrading to a
+            // generic internal error. When the response was buffered
+            // (StreamBuffer), the held downstream header keeps the exchange
+            // replaceable; for an already-committed streaming response the
+            // boundary still aborts the connection as before.
+            let status = rejection.status;
+            ctx.pending_rejection = Some(rejection);
+            Err(format!("response body filter rejected response with status {status}"))
         },
         Err(e) => {
             cancel_download_pace(&mut ctx.extensions);
@@ -522,7 +527,81 @@ mod tests {
     }
 
     #[test]
-    fn released_response_still_enforces_global_ceiling() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    fn rejection_at_eos_carries_its_envelope_across_the_boundary()
+    -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let mut registry = FilterRegistry::with_builtins();
+        registry.register(
+            "reject_probe",
+            FilterFactory::Http(Arc::new(|_| {
+                Ok(Box::new(RejectProbe {
+                    status: 599,
+                    body: Bytes::from_static(b"late-rejection"),
+                }))
+            })),
+        )?;
+        let mut entries: Vec<FilterEntry> = serde_yaml::from_str("- filter: reject_probe")?;
+        let mut pipeline = FilterPipeline::build(&mut entries, &registry)?;
+        pipeline.apply_body_limits(None, Some(64), false)?;
+        let mut ctx = release_ctx(BodyMode::StreamBuffer { max_bytes: Some(64) });
+
+        let mut body = Some(Bytes::from_static(b"body"));
+        let result = execute(&pipeline, &mut body, true, &mut ctx);
+
+        assert!(
+            matches!(&result, Err(error) if error.to_string().contains("status 599")),
+            "the rejection must still surface as a body-filter error: {result:?}"
+        );
+        let rejection = ctx
+            .pending_rejection
+            .as_ref()
+            .expect("the rejection must cross the error boundary");
+        assert_eq!(rejection.status, 599);
+        assert_eq!(rejection.body.as_deref(), Some(&b"late-rejection"[..]));
+        assert!(!ctx.response_delivery_complete, "rejected EOS is not delivered");
+        Ok(())
+    }
+
+    /// Rejects the response body at end of stream with a fixed envelope.
+    struct RejectProbe {
+        status: u16,
+        body: Bytes,
+    }
+
+    impl HttpFilter for RejectProbe {
+        fn name(&self) -> &'static str {
+            "reject_probe"
+        }
+
+        fn on_request(&self, _: &mut HttpFilterContext<'_>) -> Result<FilterAction, FilterError> {
+            Ok(FilterAction::Continue)
+        }
+
+        fn response_body_access(&self) -> BodyAccess {
+            BodyAccess::ReadWrite(praxis_filter::BodyRequirement::Optional)
+        }
+
+        fn response_body_mode(&self) -> BodyMode {
+            BodyMode::StreamBuffer { max_bytes: Some(64) }
+        }
+
+        fn on_response_body(
+            &self,
+            _: &mut HttpFilterContext<'_>,
+            _body: &mut Option<Bytes>,
+            end_of_stream: bool,
+        ) -> Result<FilterAction, FilterError> {
+            if !end_of_stream {
+                return Ok(FilterAction::Continue);
+            }
+            Ok(FilterAction::Reject(
+                praxis_filter::Rejection::status(self.status).with_body(self.body.clone()),
+            ))
+        }
+    }
+
+    #[test]
+    fn released_response_still_enforces_global_ceiling() -> Result<(), Box<dyn std::error::Error + Send + Sync> {
+
         let pipeline = release_pipeline(5, false)?;
         let mut ctx = release_ctx(BodyMode::StreamBuffer { max_bytes: Some(2) });
         let mut prefix = Some(Bytes::from_static(b"ab"));
