@@ -15,6 +15,7 @@
 use std::{sync::Arc, time::Duration};
 
 use bytes::Bytes;
+use async_trait::async_trait;
 use praxis_core::config::Config;
 use praxis_filter::{BodyAccess, BodyMode, FilterAction, FilterError, HttpFilter, HttpFilterContext, Rejection};
 use praxis_test_utils::{
@@ -31,12 +32,13 @@ struct ResponseBodyProbe {
     body: Bytes,
 }
 
+#[async_trait]
 impl HttpFilter for ResponseBodyProbe {
     fn name(&self) -> &'static str {
         "response_body_probe"
     }
 
-    fn on_request(&self, _ctx: &mut HttpFilterContext<'_>) -> Result<FilterAction, FilterError> {
+    async fn on_request(&self, _ctx: &mut HttpFilterContext<'_>) -> Result<FilterAction, FilterError> {
         Ok(FilterAction::Continue)
     }
 
@@ -50,7 +52,7 @@ impl HttpFilter for ResponseBodyProbe {
         }
     }
 
-    fn on_response(&self, _ctx: &mut HttpFilterContext<'_>) -> Result<FilterAction, FilterError> {
+    async fn on_response(&self, _ctx: &mut HttpFilterContext<'_>) -> Result<FilterAction, FilterError> {
         Ok(FilterAction::Continue)
     }
 

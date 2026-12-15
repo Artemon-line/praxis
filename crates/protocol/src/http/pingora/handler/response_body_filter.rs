@@ -567,12 +567,13 @@ mod tests {
         body: Bytes,
     }
 
+    #[async_trait::async_trait]
     impl HttpFilter for RejectProbe {
         fn name(&self) -> &'static str {
             "reject_probe"
         }
 
-        fn on_request(&self, _: &mut HttpFilterContext<'_>) -> Result<FilterAction, FilterError> {
+        async fn on_request(&self, _: &mut HttpFilterContext<'_>) -> Result<FilterAction, FilterError> {
             Ok(FilterAction::Continue)
         }
 
@@ -600,7 +601,7 @@ mod tests {
     }
 
     #[test]
-    fn released_response_still_enforces_global_ceiling() -> Result<(), Box<dyn std::error::Error + Send + Sync> {
+    fn released_response_still_enforces_global_ceiling() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
         let pipeline = release_pipeline(5, false)?;
         let mut ctx = release_ctx(BodyMode::StreamBuffer { max_bytes: Some(2) });
